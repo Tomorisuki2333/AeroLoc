@@ -42,6 +42,16 @@ class SystemServerSafetyTest {
         assertTrue(HookConfigState.isSuspectedSoftReboot(90_000L))
         assertTrue(HookConfigState.isSuspectedSoftReboot(240_000L))
 
+        // KernelSU late-load: first system_server of this userspace session must keep spoofing on.
+        assertFalse(HookConfigState.shouldArmSoftRebootFuse(240_000L, 1))
+        assertFalse(HookConfigState.shouldArmSoftRebootFuse(22_551L, 1))
+        // Crash / repeated restart still suspends until the user re-applies config.
+        assertTrue(HookConfigState.shouldArmSoftRebootFuse(240_000L, 2))
+        assertTrue(HookConfigState.shouldArmSoftRebootFuse(30_000L, 3))
+        // Unreadable start_count falls back to the elapsed-time heuristic.
+        assertTrue(HookConfigState.shouldArmSoftRebootFuse(240_000L, 0))
+        assertFalse(HookConfigState.shouldArmSoftRebootFuse(22_551L, 0))
+
         val state = HookConfigState()
         val cfgRev10 = MockConfig(
             revision = 10L,

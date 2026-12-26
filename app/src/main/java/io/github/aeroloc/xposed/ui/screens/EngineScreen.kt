@@ -282,7 +282,7 @@ fun EngineScreen(
                 title = { Text("Wi-Fi 扫描与连接过滤", color = pageColors.title) },
                 summary = {
                     Text(
-                        "防止通过周边或当前路由器 BSSID 反推真实位置",
+                        "隐藏真实 BSSID/SSID，同时保持扫描结果和已连接状态，避免打卡应用判定网络不可用",
                         color = pageColors.summary
                     )
                 },
@@ -297,10 +297,10 @@ fun EngineScreen(
             )
             CouiDivider()
             CouiItem(
-                title = { Text("GNSS / NMEA / 卫星状态过滤", color = pageColors.title) },
+                title = { Text("GNSS / NMEA 过滤", color = pageColors.title) },
                 summary = {
                     Text(
-                        "防止原始坐标与真实星历泄露",
+                        "过滤含坐标的 NMEA 与原始测量值，保留卫星状态以免定位被判定为无信号",
                         color = pageColors.summary
                     )
                 },

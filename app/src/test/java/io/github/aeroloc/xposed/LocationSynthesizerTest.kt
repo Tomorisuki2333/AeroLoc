@@ -70,6 +70,16 @@ class LocationSynthesizerTest {
     }
 
     @Test
+    fun wifiPrivacy_rewritesIdentifiersWithoutReusingTheRealBssid() {
+        assertEquals("02:00:00:00:00:01", io.github.aeroloc.xposed.hook.WifiPrivacy.sanitizedBssid(0))
+        assertEquals("02:00:00:00:00:02", io.github.aeroloc.xposed.hook.WifiPrivacy.sanitizedBssid(1))
+        assertEquals("WLAN", io.github.aeroloc.xposed.hook.WifiPrivacy.sanitizedSsid(0))
+        assertEquals("WLAN-2", io.github.aeroloc.xposed.hook.WifiPrivacy.sanitizedSsid(1))
+        assertEquals("02:00:00:00:00:01", io.github.aeroloc.xposed.hook.WifiPrivacy.SANITIZED_BSSID)
+        assertTrue(LocationSynthesizer.DEFAULT_SATELLITES > 0)
+    }
+
+    @Test
     fun hookIds_areFullyQualifiedWithDeclaringClassAndParamNames() {
         val method = String::class.java.getDeclaredMethod("substring", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         val ctor = String::class.java.getDeclaredConstructor(String::class.java)

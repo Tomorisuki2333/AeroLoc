@@ -3,6 +3,7 @@ package io.github.aeroloc.xposed.hook
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import io.github.aeroloc.xposed.model.CoordValidator
 import java.util.concurrent.ConcurrentHashMap
@@ -11,6 +12,9 @@ import java.util.concurrent.ThreadLocalRandom
 object LocationSynthesizer {
     internal const val JITTER_BUCKET_MS = 1500L
     private const val MAX_JITTER_CACHE_ENTRIES = 64
+    internal const val DEFAULT_SATELLITES = 12
+    internal const val DEFAULT_MAX_CN0 = 38
+    internal const val DEFAULT_MEAN_CN0 = 30
 
     internal data class JitterOffset(
         val bucket: Long,
@@ -63,7 +67,7 @@ object LocationSynthesizer {
     /**
      * Synthesizes a realistic, non-mock Location for a targeted package.
      * Applies final defense-in-depth CoordValidator sanitization before constructing the Location.
-     * Does not fabricate GNSS satellite/Cn0 extras so spoofed fixes never contradict filtered GNSS callbacks.
+     * GPS/fused fixes carry satellite extras so clock-in SDKs do not treat the point as a dead signal.
      */
     fun createLocation(
         config: HookConfigSnapshot,
@@ -118,6 +122,10 @@ object LocationSynthesizer {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 isMock = false
             }
+
+            if (isGnssOrFused) {
+                extras = gnssExtras(template)
+            }
         }
 
         // Defensive reflection fallback for hidden setIsFromMockProvider(false) if present
@@ -166,6 +174,18 @@ object LocationSynthesizer {
             }
             null
         }.getOrNull()
+    }
+
+    internal fun gnssExtras(template: Location?): Bundle {
+        val extras = Bundle()
+        val templateExtras = template?.extras
+        val satellites = templateExtras?.getInt("satellites", 0)?.takeIf { it > 0 } ?: DEFAULT_SATELLITES
+        val maxCn0 = templateExtras?.getInt("maxCn0", 0)?.takeIf { it > 0 } ?: DEFAULT_MAX_CN0
+        val meanCn0 = templateExtras?.getInt("meanCn0", 0)?.takeIf { it > 0 } ?: DEFAULT_MEAN_CN0
+        extras.putInt("satellites", satellites)
+        extras.putInt("maxCn0", maxCn0)
+        extras.putInt("meanCn0", meanCn0)
+        return extras
     }
 
     private fun extractFirstLocation(locationResult: Any?): Location? {

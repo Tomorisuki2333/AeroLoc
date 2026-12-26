@@ -61,8 +61,6 @@ object SystemServerHooks {
     private const val LEGACY_VECTOR_MIN_FIXED_CODE = 3120L
     private const val HIT_LOG_INTERVAL_MS = 10_000L
     private const val GMS_PACKAGE = "com.google.android.gms"
-    private const val EMPTY_BSSID = "02:00:00:00:00:00"
-
     private val NONE = Any()
 
     private val LPM_DEOPTIMIZE_METHODS = setOf(
@@ -1249,9 +1247,11 @@ object SystemServerHooks {
     ) {
         val hookedMethods = HashSet<Method>()
 
+        // Keep satellite status visible. Blocking GnssStatus leaves clock-in SDKs with a
+        // spoofed fix and zero satellites, which WeCom reports as a poor location signal.
+        // NMEA sentences and raw measurements still carry coordinates, so those stay filtered.
         val gnssProviderClasses = listOf(
             "com.android.server.location.gnss.GnssNmeaProvider",
-            "com.android.server.location.gnss.GnssStatusProvider",
             "com.android.server.location.gnss.GnssMeasurementsProvider"
         )
 
@@ -1305,7 +1305,6 @@ object SystemServerHooks {
                         val targetObj = chain.thisObject
                         val targetClassName = targetObj?.javaClass?.name ?: return@Hooker chain.proceed()
                         val isFilteredGnssProvider = targetClassName.contains("GnssNmeaProvider") ||
-                            targetClassName.contains("GnssStatusProvider") ||
                             targetClassName.contains("GnssMeasurementsProvider")
                         if (!isFilteredGnssProvider) {
                             return@Hooker chain.proceed()
@@ -1525,12 +1524,20 @@ object SystemServerHooks {
 
                 val callerPkg = extractPackageNameFromArgs(chain.thisObject, chain.args, cfg, knownPkgIdx)
                 if (cfg.isTarget(callerPkg)) {
-                    val retGuard = HookReturnGuards.resolveEmptyListOrSlice(method.returnType)
-                    if (retGuard.handled) {
+                    val original = chain.proceed()
+                    val sanitized = sanitizeScanResults(original, method.returnType)
+                    if (sanitized != null) {
                         val coord = cfg.resolveCoord(callerPkg)
                         logInterceptHit(logger, callerPkg, "Wifi.getScanResults", "wifi", coord.latitude, coord.longitude)
-                        return@Hooker retGuard.value
+                        return@Hooker sanitized
                     }
+                    val empty = HookReturnGuards.resolveEmptyListOrSlice(method.returnType)
+                    if (empty.handled) {
+                        val coord = cfg.resolveCoord(callerPkg)
+                        logInterceptHit(logger, callerPkg, "Wifi.getScanResults", "wifi", coord.latitude, coord.longitude)
+                        return@Hooker empty.value
+                    }
+                    return@Hooker original
                 }
                 chain.proceed()
             }))
@@ -1562,16 +1569,78 @@ object SystemServerHooks {
         }
     }
 
+    private fun sanitizeScanResults(original: Any?, returnType: Class<*>): Any? {
+        val source = extractScanResultList(original) ?: return null
+        val sanitized = ArrayList<Any>(source.size)
+        source.forEachIndexed { index, item ->
+            sanitized.add(sanitizeScanResult(item, index) ?: return null)
+        }
+        return wrapScanResults(sanitized, returnType, original)
+    }
+
+    private fun extractScanResultList(original: Any?): List<Any>? {
+        if (original == null) return emptyList()
+        if (original is List<*>) return original.filterNotNull()
+        if (original.javaClass.name.endsWith("ParceledListSlice")) {
+            val list = runCatching {
+                findMethodInHierarchy(original.javaClass, "getList")?.invoke(original) as? List<*>
+            }.getOrNull() ?: return null
+            return list.filterNotNull()
+        }
+        return null
+    }
+
+    private fun wrapScanResults(sanitized: List<Any>, returnType: Class<*>, original: Any?): Any? {
+        if (List::class.java.isAssignableFrom(returnType) || original is List<*>) {
+            return sanitized
+        }
+        if (returnType.name.endsWith("ParceledListSlice") || original?.javaClass?.name?.endsWith("ParceledListSlice") == true) {
+            val sliceClass = original?.javaClass ?: returnType
+            return runCatching {
+                val ctor = sliceClass.getDeclaredConstructor(List::class.java)
+                ctor.isAccessible = true
+                ctor.newInstance(sanitized)
+            }.getOrNull()
+        }
+        return null
+    }
+
+    private fun sanitizeScanResult(original: Any, index: Int): Any? {
+        return runCatching {
+            val copy = original.javaClass.getDeclaredConstructor(original.javaClass)
+                .apply { isAccessible = true }
+                .newInstance(original)
+            setScanField(copy, "BSSID", WifiPrivacy.sanitizedBssid(index))
+            setScanField(copy, "SSID", WifiPrivacy.sanitizedSsid(index))
+            copy
+        }.getOrNull()
+    }
+
+    private fun setScanField(target: Any, name: String, value: String) {
+        val field = findFieldInHierarchy(target.javaClass, name) ?: return
+        field.set(target, value)
+    }
+
     private fun createSanitizedWifiInfo(classLoader: ClassLoader?): Any? {
-        // Prefer WifiInfo.Builder (API 31+) to avoid mutating any shared WifiServiceImpl instance
+        // Prefer WifiInfo.Builder (API 31+) to avoid mutating any shared WifiServiceImpl instance.
+        // Keep the connection looking alive: an empty SSID makes clock-in apps report a dead network.
         val fromBuilder = runCatching {
             val builderClass = Class.forName("android.net.wifi.WifiInfo\$Builder", false, classLoader ?: javaClass.classLoader)
             val builder = builderClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
             runCatching {
-                builderClass.getMethod("setBssid", String::class.java).invoke(builder, EMPTY_BSSID)
+                builderClass.getMethod("setBssid", String::class.java).invoke(builder, WifiPrivacy.SANITIZED_BSSID)
             }
             runCatching {
-                builderClass.getMethod("setSsid", ByteArray::class.java).invoke(builder, ByteArray(0))
+                builderClass.getMethod("setSsid", ByteArray::class.java)
+                    .invoke(builder, WifiPrivacy.SANITIZED_SSID.toByteArray(Charsets.UTF_8))
+            }
+            runCatching {
+                builderClass.getMethod("setNetworkId", Int::class.javaPrimitiveType!!)
+                    .invoke(builder, WifiPrivacy.SANITIZED_NETWORK_ID)
+            }
+            runCatching {
+                builderClass.getMethod("setRssi", Int::class.javaPrimitiveType!!)
+                    .invoke(builder, WifiPrivacy.SANITIZED_RSSI)
             }
             builderClass.getMethod("build").invoke(builder)
         }.getOrNull()
@@ -1583,13 +1652,21 @@ object SystemServerHooks {
             val ctor = wifiInfoClass.getDeclaredConstructor().apply { isAccessible = true }
             val info = ctor.newInstance()
             runCatching {
-                findMethodInHierarchy(wifiInfoClass, "setBSSID", String::class.java)?.invoke(info, EMPTY_BSSID)
+                findMethodInHierarchy(wifiInfoClass, "setBSSID", String::class.java)?.invoke(info, WifiPrivacy.SANITIZED_BSSID)
             }
             runCatching {
-                findMethodInHierarchy(wifiInfoClass, "setMacAddress", String::class.java)?.invoke(info, EMPTY_BSSID)
+                findMethodInHierarchy(wifiInfoClass, "setMacAddress", String::class.java)?.invoke(info, WifiPrivacy.SANITIZED_BSSID)
             }
             runCatching {
-                findMethodByArityFallback(wifiInfoClass, "setSSID", 1)?.invoke(info, null)
+                findMethodByArityFallback(wifiInfoClass, "setSSID", 1)?.invoke(info, WifiPrivacy.SANITIZED_SSID)
+            }
+            runCatching {
+                findMethodInHierarchy(wifiInfoClass, "setNetworkId", Int::class.javaPrimitiveType!!)
+                    ?.invoke(info, WifiPrivacy.SANITIZED_NETWORK_ID)
+            }
+            runCatching {
+                findMethodInHierarchy(wifiInfoClass, "setRssi", Int::class.javaPrimitiveType!!)
+                    ?.invoke(info, WifiPrivacy.SANITIZED_RSSI)
             }
             info
         }.getOrNull()

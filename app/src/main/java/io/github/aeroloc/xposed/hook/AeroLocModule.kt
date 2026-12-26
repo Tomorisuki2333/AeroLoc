@@ -72,8 +72,15 @@ class AeroLocModule : XposedModule() {
         log(Log.INFO, TAG, "Loaded AeroLoc in process=$processName (systemServer=$isSystemServerProcess, api=$apiVersion)")
         if (param.isSystemServer) {
             val startElapsedMs = runCatching { Process.getStartElapsedRealtime() }.getOrDefault(0L)
-            if (HookConfigState.isSuspectedSoftReboot(startElapsedMs)) lateStartAtMs = System.currentTimeMillis()
-            log(Log.INFO, TAG, "System start elapsed=${startElapsedMs}ms, late=${lateStartAtMs != null}")
+            val startCount = readSystemServerStartCount()
+            if (HookConfigState.shouldArmSoftRebootFuse(startElapsedMs, startCount)) {
+                lateStartAtMs = System.currentTimeMillis()
+            }
+            log(
+                Log.INFO,
+                TAG,
+                "System start elapsed=${startElapsedMs}ms, startCount=$startCount, late=${lateStartAtMs != null}"
+            )
         }
         attachRemotePreferences()
         if (param.isSystemServer) scheduleColdStartWatchdog()
@@ -400,6 +407,14 @@ class AeroLocModule : XposedModule() {
                 "blockCell=${s.blockCellInfo}, blockWifi=${s.blockWifiScan}, " +
                 "spoofSystemNlp=${s.spoofSystemNlp}, rev=${s.revision}"
         )
+    }
+
+    private fun readSystemServerStartCount(): Int {
+        return runCatching {
+            val props = Class.forName("android.os.SystemProperties")
+            val getInt = props.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
+            getInt.invoke(null, "sys.system_server.start_count", 0) as Int
+        }.getOrDefault(0)
     }
 
     private fun attachRemotePreferences() {

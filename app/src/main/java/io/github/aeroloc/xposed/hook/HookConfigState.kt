@@ -78,6 +78,17 @@ class HookConfigState {
         fun isSuspectedSoftReboot(processStartElapsedMs: Long): Boolean {
             return processStartElapsedMs >= SOFT_REBOOT_THRESHOLD_MS
         }
+
+        /**
+         * Suspend spoofing only after system_server has already started once in this userspace session.
+         * KernelSU late-load plus the required soft reboot makes the first hooked system_server start
+         * well after kernel boot; treating that as a crash loop leaves location spoofing disabled.
+         */
+        fun shouldArmSoftRebootFuse(processStartElapsedMs: Long, systemServerStartCount: Int): Boolean {
+            if (systemServerStartCount > 1) return true
+            if (systemServerStartCount == 1) return false
+            return isSuspectedSoftReboot(processStartElapsedMs)
+        }
     }
 
     private val updateLock = Any()
